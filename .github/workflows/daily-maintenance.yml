@@ -1,0 +1,74 @@
+name: Daily repository maintenance
+
+on:
+  schedule:
+    - cron: '47 4 * * *' # 10:17 AM India Standard Time (UTC+05:30)
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: daily-repository-maintenance
+  cancel-in-progress: false
+
+jobs:
+  maintain:
+    if: >-
+      github.ref_type == 'branch' &&
+      github.ref_name == github.event.repository.default_branch &&
+      github.event.repository.fork == false &&
+      github.repository_owner == 'Krati-Sharma-8'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      TZ: Asia/Kolkata
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      AUTHOR_NAME: Krati Sharma
+      AUTHOR_EMAIL: 83711754+Krati-Sharma-8@users.noreply.github.com
+    steps:
+      - name: Check out the default branch
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+
+      - name: Run health checks and prepare the report
+        id: health
+        shell: bash
+        run: |
+          checked_at=$(date --iso-8601=seconds)
+          report_date=${checked_at:0:10}
+
+          if grep -Fxq "<!-- maintenance-date: ${report_date} -->" MAINTENANCE.md; then
+            echo "A maintenance report already exists for ${report_date} IST."
+            exit 0
+          fi
+
+          python3 scripts/check_health.py "$checked_at"
+          {
+            printf 'checked_at=%s\n' "$checked_at"
+            printf 'report_date=%s\n' "$report_date"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Commit and push the report
+        if: steps.health.outputs.report_date != ''
+        env:
+          CHECKED_AT: ${{ steps.health.outputs.checked_at }}
+          REPORT_DATE: ${{ steps.health.outputs.report_date }}
+        shell: bash
+        run: |
+          git add -- MAINTENANCE.md
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit --author="$AUTHOR_NAME <$AUTHOR_EMAIL>" --date="$CHECKED_AT" \
+              -m "chore(maintenance): automated health report ($REPORT_DATE IST)"
+          git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"
+
+      - name: Flag failed health checks
+        if: steps.health.outputs.checks_failed == 'true'
+        shell: bash
+        run: |
+          echo "::error::The maintenance report contains failed checks."
+          exit 1
